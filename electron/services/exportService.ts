@@ -3977,9 +3977,19 @@ class ExportService {
     if (cached) return cached
     const emojiPath = getEmojiPath(name as any)
     if (!emojiPath) return null
-    const baseDir = path.dirname(require.resolve('wechat-emojis/package.json'))
-    const absolutePath = path.join(baseDir, emojiPath)
-    if (!fs.existsSync(absolutePath)) return null
+    // 表情资源不能从 app.asar 读取：Electron 42 对 asar 内非 ASCII 文件名
+    // （assets/face/微笑.png）的 fs / file 加载都会失败。打包时通过
+    // extraResources 复制到 resources/emoji-assets，这里优先读真实文件。
+    const relativePath = emojiPath.replace(/^assets[\\/]/, '')
+    const assetRoots = [
+      process.resourcesPath ? path.join(process.resourcesPath, 'emoji-assets') : '',
+      path.join(__dirname, '..', 'public', 'assets'),
+      path.join(process.cwd(), 'public', 'assets')
+    ].filter(Boolean)
+    const absolutePath = assetRoots
+      .map((root) => path.join(root, relativePath))
+      .find((candidate) => fs.existsSync(candidate))
+    if (!absolutePath) return null
     try {
       const buffer = fs.readFileSync(absolutePath)
       const dataUrl = `data:image/png;base64,${buffer.toString('base64')}`

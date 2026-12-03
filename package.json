@@ -180,6 +180,10 @@
       {
         "from": "electron/assets/wasm/",
         "to": "assets/wasm/"
+      },
+      {
+        "from": "public/assets/",
+        "to": "emoji-assets/"
       }
     ],
     "files": [
