@@ -3977,7 +3977,7 @@ class ExportService {
     if (cached) return cached
     const emojiPath = getEmojiPath(name as any)
     if (!emojiPath) return null
-    const baseDir = path.dirname(require.resolve('wechat-emojis'))
+    const baseDir = path.dirname(require.resolve('wechat-emojis/package.json'))
     const absolutePath = path.join(baseDir, emojiPath)
     if (!fs.existsSync(absolutePath)) return null
     try {

@@ -387,8 +387,9 @@ const emojiDownloading: Map<string, Promise<string | null>> = new Map()
 // 表情缓存上限：表情文件普遍 20-300KB，超出时按 mtime 最旧淘汰。
 // 与头像缓存（avatar-files，300 文件）同量级，避免长期运行把磁盘吃满。
 const EMOJI_CACHE_MAX_FILES = 600
-// 单文件上限：超过视为异常响应（可能是 HTML 错误页），不入缓存
-const EMOJI_MAX_BYTES = 4 * 1024 * 1024
+// 单文件上限兜底：超过视为异常响应（可能是 HTML 错误页），不入缓存。
+// 实际值优先取 emojiMaxBytes 配置，其次 WEFLOW_EMOJI_MAX_BYTES 环境变量。
+const DEFAULT_EMOJI_MAX_BYTES = 8 * 1024 * 1024
 // 微信 CDN 对无 Referer 的直连可能返回占位图，带上来源头更接近正常客户端
 const EMOJI_FETCH_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -2585,11 +2586,14 @@ class ChatService {
     const accountDir = this.resolveAccountDir(rootDbPath, myWxid)
     if (!accountDir) return null
 
-    const candidates = [
-      // 1. 标准结构: root/wxid/db_storage/emoticon
+    // 账号目录可能带 _c120 等后缀，优先用 resolveAccountDir 的结果；
+    // 同时保留 root/wxid 兜底，兼容 dbPath 本身已是账号目录的旧结构。
+    const candidates = new Set([
+      join(accountDir, 'db_storage', 'emoticon', 'emoticon.db'),
+      join(accountDir, 'db_storage', 'emotion', 'emoticon.db'),
       join(rootDbPath, myWxid, 'db_storage', 'emoticon', 'emoticon.db'),
       join(rootDbPath, myWxid, 'db_storage', 'emotion', 'emoticon.db'),
-    ]
+    ])
 
     for (const p of candidates) {
       if (existsSync(p)) return p
@@ -5593,7 +5597,7 @@ class ChatService {
     try {
       // 提取 cdnurl
       let cdnUrl: string | undefined
-      const cdnUrlMatch = /cdnurl\s*=\s*['"]([^'"]+)['"]/i.exec(content) || /cdnurl\s*=\s*([^'"]+?)(?=\s|\/|>)/i.exec(content)
+      const cdnUrlMatch = /cdnurl\s*=\s*['"]([^'"]+)['"]/i.exec(content) || /cdnurl\s*=\s*([^'"]+?)(?=\s|>)/i.exec(content)
       if (cdnUrlMatch) {
         cdnUrl = cdnUrlMatch[1].replace(/&amp;/g, '&')
         if (cdnUrl.includes('%')) {
@@ -5605,7 +5609,7 @@ class ChatService {
 
       // 提取 thumburl
       let thumbUrl: string | undefined
-      const thumbUrlMatch = /thumburl\s*=\s*['"]([^'"]+)['"]/i.exec(content) || /thumburl\s*=\s*([^'"]+?)(?=\s|\/|>)/i.exec(content)
+      const thumbUrlMatch = /thumburl\s*=\s*['"]([^'"]+)['"]/i.exec(content) || /thumburl\s*=\s*([^'"]+?)(?=\s|>)/i.exec(content)
       if (thumbUrlMatch) {
         thumbUrl = thumbUrlMatch[1].replace(/&amp;/g, '&')
         if (thumbUrl.includes('%')) {
@@ -5622,7 +5626,7 @@ class ChatService {
 
       // 提取 encrypturl
       let encryptUrl: string | undefined
-      const encryptUrlMatch = /encrypturl\s*=\s*['"]([^'"]+)['"]/i.exec(content) || /encrypturl\s*=\s*([^'"]+?)(?=\s|\/|>)/i.exec(content)
+      const encryptUrlMatch = /encrypturl\s*=\s*['"]([^'"]+)['"]/i.exec(content) || /encrypturl\s*=\s*([^'"]+?)(?=\s|>)/i.exec(content)
       if (encryptUrlMatch) {
         encryptUrl = encryptUrlMatch[1].replace(/&amp;/g, '&')
         if (encryptUrl.includes('%')) {
@@ -8048,7 +8052,15 @@ class ChatService {
     } catch {}
   }
 
+  private getEmojiMaxBytes(): number {
+    const env = Number(process.env.WEFLOW_EMOJI_MAX_BYTES)
+    if (Number.isFinite(env) && env > 0) return env
+    const configured = Number(this.configService.get('emojiMaxBytes'))
+    return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_EMOJI_MAX_BYTES
+  }
+
   private doDownloadEmoji(url: string, cacheKey: string, cacheDir: string): Promise<string | null> {
+    const maxBytes = this.getEmojiMaxBytes()
     return new Promise((resolve) => {
       const protocol = url.startsWith('https') ? https : http
 
@@ -8074,7 +8086,7 @@ class ChatService {
           if (aborted) return
           total += chunk.length
           // 超限立刻断开：既防止把大盘内存吃满，也避免落一个残缺文件
-          if (total > EMOJI_MAX_BYTES) {
+          if (total > maxBytes) {
             aborted = true
             try { request.destroy() } catch {}
             resolve(null)

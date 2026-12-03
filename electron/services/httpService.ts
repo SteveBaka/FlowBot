@@ -3698,6 +3698,7 @@ class HttpService {
                 // 入站语音推送（INBOUND-VOICE-PUSH-PLAN；与 config schema 同步加键，防"开关失忆"）
                 'inboundVoicePushEnabled',
                 'voiceMaxBytes',
+                'emojiMaxBytes',
                 // 入站合并转发（INBOUND-FORWARD-PUSH-PLAN；与 config schema 同步加键）
                 'inboundForwardPushEnabled',
                 'forwardMaxItems',

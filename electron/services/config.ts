@@ -143,6 +143,8 @@ interface ConfigSchema {
   inboundVoicePushEnabled: boolean
   // 入站语音内联传输体积闸（base64 record 段超限降级为文本 [语音]；URL 模式不受限）
   voiceMaxBytes: number
+  // 表情单文件下载上限（默认 8MB；微信表情 GIF 常有 4–6MB，旧的 4MB 硬编码会误杀）
+  emojiMaxBytes: number
   // 入站合并转发（聊天记录）结构化推送（INBOUND-FORWARD-PUSH-PLAN；content 恒为渲染全文，
   // 必要功能默认开——WebUI 不提供开关，仅 API 可调）
   inboundForwardPushEnabled: boolean
@@ -392,6 +394,7 @@ export class ConfigService {
       inboundVideoPushEnabled: false,
       inboundVoicePushEnabled: false,
       voiceMaxBytes: 10 * 1024 * 1024,
+      emojiMaxBytes: 8 * 1024 * 1024,
       inboundForwardPushEnabled: true,
       forwardMaxItems: 200,
       forwardMaxDepth: 3,
