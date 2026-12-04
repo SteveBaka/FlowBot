@@ -32,6 +32,7 @@ import { snsService, isVideoUrl } from './services/snsService'
 import { windowsHelloService } from './services/windowsHelloService'
 import { exportCardDiagnosticsService } from './services/exportCardDiagnosticsService'
 import { cloudControlService } from './services/cloudControlService'
+import { registerEmojiAssetProtocol, registerEmojiAssetScheme } from './services/emojiAssetProtocol'
 
 import { destroyNotificationWindow, registerNotificationHandlers, showNotification, setNotificationNavigateHandler } from './windows/notificationWindow'
 import { httpService } from './services/httpService'
@@ -57,6 +58,9 @@ if (!process.env.WEFLOW_KEEP_SHM) {
 }
 // 白屏自愈：render-process-gone 自动 reload、unresponsive/子进程异常落日志
 initWindowRecovery()
+
+// 表情资源协议必须在 app ready 之前注册；asar 内的中文文件名在 Electron 42 下读不出来
+registerEmojiAssetScheme()
 
 autoUpdater.disableDifferentialDownload = true  // 禁用差分更新，强制全量下载
 // 更新通道策略：
@@ -4278,6 +4282,8 @@ function checkForUpdatesOnStartup() {
 }
 
 app.whenReady().then(async () => {
+  registerEmojiAssetProtocol()
+
   // 先初始化配置，以便在启动早期判定是否需要静默启动
   configService = new ConfigService()
 

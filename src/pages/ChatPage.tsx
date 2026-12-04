@@ -10,6 +10,7 @@ import { useBatchImageDecryptStore } from '../stores/batchImageDecryptStore'
 import type { ChatRecordItem, ChatSession, Message } from '../types/models'
 import type { GroupSummaryRecord, GroupSummaryRecordSummary } from '../types/electron'
 import { getEmojiPath } from 'wechat-emojis'
+import { getEmojiAssetUrl } from '@/utils/emojiAsset'
 import { VoiceTranscribeDialog } from '../components/VoiceTranscribeDialog'
 import { LivePhotoIcon } from '../components/LivePhotoIcon'
 import { AnimatedStreamingText } from '../components/AnimatedStreamingText'
@@ -10373,11 +10374,11 @@ function MessageBubble({
         // @ts-ignore
         const path = getEmojiPath(part as any)
         if (path) {
-          // path 例如 'assets/face/微笑.png'，需要添加 base 前缀
+          // path 例如 'assets/face/微笑.png'，交给主进程从真实目录读取
           return (
             <img
               key={index}
-              src={`${import.meta.env.BASE_URL}${path}`}
+              src={getEmojiAssetUrl(path)}
               alt={`[${part}]`}
               className="inline-emoji"
               style={{ width: 22, height: 22, verticalAlign: 'bottom', margin: '0 1px' }}
