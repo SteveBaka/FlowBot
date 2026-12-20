@@ -34,7 +34,7 @@
     "sherpa-onnx-node": "^2.0.1",
     "silk-wasm": "^3.7.1",
     "wechat-emojis": "^2.2.0",
-    "ws": "^8.22.1"
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@electron/rebuild": "^4.2.1",
