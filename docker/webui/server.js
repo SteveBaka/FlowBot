@@ -504,14 +504,96 @@ function avatarSign(u) {
   return crypto.createHmac('sha256', secret).update(String(u)).digest('hex').slice(0, 16)
 }
 
+function avatarLocalSign(wxid) {
+  const secret = getBoxKey()
+  if (!secret) return ''
+  return crypto.createHmac('sha256', secret).update('local:' + String(wxid)).digest('hex').slice(0, 16)
+}
+
+function buildLocalAvatarUrlFromHost(req, wxid, version) {
+  const id = String(wxid || '').trim()
+  const host = String(req && req.headers ? (req.headers.host || '') : '').trim()
+  if (!id || !host) return ''
+  const sig = avatarLocalSign(id)
+  if (!sig) return ''
+  const protoRaw = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase()
+  const proto = protoRaw === 'https' ? 'https' : 'http'
+  const v = String(version || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)
+  return proto + '://' + host + '/api/avatar?local=' + encodeURIComponent(id) + '&k=' + sig + (v ? '&v=' + v : '')
+}
+
+function buildLocalAvatarUrlForBase(wxid, version) {
+  const id = String(wxid || '').trim()
+  if (!id) return ''
+  const base = getPushImageBaseUrl()
+  const sig = avatarLocalSign(id)
+  if (!base || !sig) return ''
+  const v = String(version || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)
+  return base.replace(/\/+$/, '') + '/api/avatar?local=' + encodeURIComponent(id) + '&k=' + sig + (v ? '&v=' + v : '')
+}
+
 async function serveAvatar(req, res) {
   let u = ''
   let k = ''
+  let local = ''
   try {
     const parsed = new URL(req.url, 'http://localhost')
     u = parsed.searchParams.get('u') || ''
     k = parsed.searchParams.get('k') || ''
+    local = parsed.searchParams.get('local') || ''
   } catch {}
+
+  if (local) {
+    const wxid = String(local).trim()
+    if (!wxid || !/^[A-Za-z0-9_@.-]{1,128}$/.test(wxid)) {
+      json(res, { ok: false, error: 'invalid local avatar' }, 400)
+      return
+    }
+    const expectLocal = avatarLocalSign(wxid)
+    if (!expectLocal || k !== expectLocal) {
+      json(res, { ok: false, error: 'bad signature' }, 403)
+      return
+    }
+    try {
+      const token = readApiToken()
+      const resp = await fetch('http://127.0.0.1:' + FLOW_PORT + '/api/v1/avatar/' + encodeURIComponent(wxid), {
+        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+        headers: token ? { Authorization: 'Bearer ' + token } : {}
+      })
+      if (!resp.ok) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('avatar unavailable')
+        return
+      }
+      const headers = {
+        'Content-Type': resp.headers.get('content-type') || 'image/jpeg',
+        'Cache-Control': 'no-cache, max-age=0'
+      }
+      const etag = resp.headers.get('etag')
+      if (etag) headers.ETag = etag
+      const contentLength = resp.headers.get('content-length')
+      if (contentLength) headers['Content-Length'] = contentLength
+      if (req.method === 'HEAD') {
+        res.writeHead(200, headers)
+        res.end()
+        return
+      }
+      const buf = Buffer.from(await resp.arrayBuffer())
+      if (!buf.length) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('avatar unavailable')
+        return
+      }
+      headers['Content-Length'] = buf.length
+      res.writeHead(200, headers)
+      res.end(buf)
+    } catch {
+      res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('avatar unavailable')
+    }
+    return
+  }
+
   if (!u || !/^https?:\/\//i.test(u)) {
     json(res, { ok: false, error: 'invalid url' }, 400)
     return
@@ -543,6 +625,20 @@ async function serveAvatar(req, res) {
     'X-Avatar-Cache': hit.cached ? 'hit' : 'miss'
   })
   res.end(hit.buf)
+}
+
+function rewriteGroupMemberAvatars(req, members) {
+  if (!Array.isArray(members)) return
+  for (const member of members) {
+    if (!member || typeof member !== 'object') continue
+    const wxid = String(member.wxid || member.username || '').trim()
+    if (member.hasLocalAvatar && wxid) {
+      const localUrl = buildLocalAvatarUrlFromHost(req, wxid, member.localAvatarVersion)
+      if (localUrl) member.avatarUrl = localUrl
+    }
+    delete member.hasLocalAvatar
+    delete member.localAvatarVersion
+  }
 }
 
 
@@ -1338,7 +1434,7 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/weflow/send' && req.method === 'POST') {
     try {
       const token = readApiToken()
-      const payload = await body(req)
+      const payload = canonicalizeSessionBodyText(await body(req))
       const result = await proxyRequest(`http://127.0.0.1:${FLOW_PORT}/api/v1/messages/send`, {
         method: 'POST',
         headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -1493,6 +1589,9 @@ const server = http.createServer(async (req, res) => {
         fetchOpts.body = await body(req, isMediaUpload ? uploadLimit : undefined)
       }
       const result = await proxyRequest(targetUrl, fetchOpts)
+      if (p === '/api/v1/group-members' && req.method === 'GET' && result.data && Array.isArray(result.data.members)) {
+        rewriteGroupMemberAvatars(req, result.data.members)
+      }
       json(res, result.data, result.status)
       // bot 配置变更后，防抖刷新插件 API 服务端（mode=plugin 的 bot）
       if (req.method === 'POST' && (p === '/api/v1/mgmt/config' || p === '/api/v1/mgmt/bots/start')) {
@@ -1960,6 +2059,12 @@ function startPluginApiServer(port, token) {
       return
     }
 
+    // 头像直链：与 7300 同路由，短签名校验（local=wxid / u=CDN 链接）后免鉴权取图
+    if (p === '/api/avatar' && (req.method === 'GET' || req.method === 'HEAD')) {
+      await serveAvatar(req, res)
+      return
+    }
+
     // API Key 鉴权（该 bot 的 token，即 AstrBot 适配器所用）
     if (p.startsWith('/api/') && !isAuthorized(req, token)) {
       json(res, { ok: false, error: 'Unauthorized' }, 401)
@@ -1992,19 +2097,29 @@ function startPluginApiServer(port, token) {
         const internalToken = readApiToken()
         // 会话消息类路径：将自定义 wxid 反查为真实 wxid 再转发（如 /api/v1/sessions/:id/messages）
         let targetPath = p
-        const sm = p.match(/^\/api\/v1\/sessions\/([^/]+)\//)
+        const sm = p.match(/^\/api\/v1\/sessions\/([^/]+)(\/.*)?$/)
         if (sm) {
-          const real = getRealWxid(sm[1])
-          if (real) targetPath = p.replace(sm[1], real)
+          let sid = sm[1]
+          try { sid = decodeURIComponent(sid) } catch {}
+          const real = getRealWxid(sid)
+          if (real) targetPath = '/api/v1/sessions/' + encodeURIComponent(real) + (sm[2] || '')
         }
+        canonicalizeSessionQuery(u)
         const targetUrl = 'http://127.0.0.1:' + FLOW_PORT + targetPath + (u.search ? u.search : '')
         const fetchOpts = { method: req.method, headers: {} }
         if (internalToken) fetchOpts.headers['Authorization'] = 'Bearer ' + internalToken
         if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
           fetchOpts.headers['Content-Type'] = 'application/json'
-          fetchOpts.body = await body(req, isMediaUpload ? uploadLimit : undefined)
+          const rawBody = await body(req, isMediaUpload ? uploadLimit : undefined)
+          fetchOpts.body = (!isMediaUpload && p === '/api/v1/messages/send')
+            ? canonicalizeSessionBodyText(rawBody)
+            : rawBody
         }
         const result = await proxyRequest(targetUrl, fetchOpts)
+        // 群成员头像：本地 head_image 头像改写为签名 HTTP 直链，供插件/报告下载
+        if (p === '/api/v1/group-members' && req.method === 'GET' && result.data && Array.isArray(result.data.members)) {
+          rewriteGroupMemberAvatars(req, result.data.members)
+        }
          // 会话列表：私聊 username 改写为自定义 wxid；群聊名称/头像以身份库为准自动刷新
          if (p === '/api/v1/sessions' && req.method === 'GET' && result.data && Array.isArray(result.data.sessions)) {
            for (const s of result.data.sessions) {
@@ -2149,6 +2264,44 @@ function getRealWxid(customWxid) {
   return customWxidReverse.get(String(customWxid).toLowerCase()) || null
 }
 
+// 外部会话 ID（微信号 alias）→ 内部规范会话 ID（真实 wxid）
+// 插件通道对外暴露 alias；所有进入 WeFlow 内部 API 的请求在边界统一还原，
+// 避免 alias 流入 WCDB 游标/SendAck 等只认真实 wxid 的链路。
+function canonicalizeSessionIdentifier(value) {
+  if (typeof value !== 'string') return value
+  const trimmed = value.trim()
+  if (!trimmed) return value
+  return getRealWxid(trimmed) || value
+}
+
+function canonicalizeSessionQuery(urlObj) {
+  const keys = ['talker', 'chatroomId', 'session_id', 'sessionId']
+  for (const key of keys) {
+    if (!urlObj.searchParams.has(key)) continue
+    const raw = urlObj.searchParams.get(key) || ''
+    const real = canonicalizeSessionIdentifier(raw)
+    if (real !== raw) urlObj.searchParams.set(key, real)
+  }
+}
+
+function canonicalizeSessionBodyText(rawBody) {
+  if (!rawBody || typeof rawBody !== 'string') return rawBody
+  let parsed
+  try { parsed = JSON.parse(rawBody) } catch { return rawBody }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return rawBody
+  const keys = ['session_id', 'sessionId', 'talker', 'chatroomId']
+  let changed = false
+  for (const key of keys) {
+    if (typeof parsed[key] !== 'string') continue
+    const real = canonicalizeSessionIdentifier(parsed[key])
+    if (real !== parsed[key]) {
+      parsed[key] = real
+      changed = true
+    }
+  }
+  return changed ? JSON.stringify(parsed) : rawBody
+}
+
 // OneBot 数字反查（预留）：numeric_id -> { wxid }
 function getNumericReverse(numericId) {
   const wxid = identityNumericReverse.get(Number(numericId))
@@ -2161,7 +2314,7 @@ function initIdentityDb() {
     identityDb = new DatabaseSync(IDENTITY_DB_PATH)
     identityDb.exec(
       'CREATE TABLE IF NOT EXISTS contacts (' +
-      'real_wxid TEXT PRIMARY KEY, custom_wxid TEXT, display_name TEXT, nickname TEXT, ' +
+      'real_wxid TEXT PRIMARY KEY, custom_wxid TEXT, alias TEXT, display_name TEXT, nickname TEXT, ' +
       'type TEXT, numeric_id INTEGER, updated_at INTEGER, dirty INTEGER DEFAULT 0, avatar_url TEXT)'
     )
     identityDb.exec('CREATE INDEX IF NOT EXISTS idx_contacts_custom ON contacts(custom_wxid)')
@@ -2169,16 +2322,18 @@ function initIdentityDb() {
     identityDb.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)')
     identityDb.exec(
       'CREATE TABLE IF NOT EXISTS group_nicknames (' +
-      'session_id TEXT NOT NULL, member_wxid TEXT NOT NULL, nickname TEXT, avatar_url TEXT, ' +
+      'session_id TEXT NOT NULL, member_wxid TEXT NOT NULL, nickname TEXT, alias TEXT, avatar_url TEXT, ' +
       'updated_at INTEGER, PRIMARY KEY (session_id, member_wxid))'
     )
-    // 存量库迁移：补 avatar_url 列
+    // 存量库迁移：补 avatar_url / alias 列
     try {
       const cols = identityDb.prepare("PRAGMA table_info(contacts)").all().map(c => c.name)
       if (!cols.includes('avatar_url')) identityDb.exec('ALTER TABLE contacts ADD COLUMN avatar_url TEXT')
+      if (!cols.includes('alias')) identityDb.exec('ALTER TABLE contacts ADD COLUMN alias TEXT')
     } catch {}
     try {
       const gcols = identityDb.prepare("PRAGMA table_info(group_nicknames)").all().map(c => c.name)
+      if (!gcols.includes('alias')) identityDb.exec('ALTER TABLE group_nicknames ADD COLUMN alias TEXT')
       if (!gcols.includes('avatar_url')) identityDb.exec('ALTER TABLE group_nicknames ADD COLUMN avatar_url TEXT')
     } catch {}
     loadIdentityFromDb()
@@ -2384,6 +2539,14 @@ async function resolveAccountProfile() {
   return data
 }
 
+function resolveStoredMemberAvatarUrl(member) {
+  const mid = String(member && (member.wxid || member.username) || '').trim()
+  const raw = String(member && member.avatarUrl || '').trim()
+  if (/^https?:\/\//i.test(raw)) return raw
+  if (member && member.hasLocalAvatar && mid) return buildLocalAvatarUrlForBase(mid, member.localAvatarVersion)
+  return ''
+}
+
 // 同步各群成员群昵称 → group_nicknames 表（供 @ 链路 / 未来特性读身份库）
 async function syncBotGroupNicknames() {
   const myWxid = getSelfWxid()
@@ -2410,11 +2573,12 @@ async function syncBotGroupNicknames() {
           const mid = String(m.wxid || m.username || '').trim()
           if (!mid) continue
           const nick = String(m.groupNickname || m.nickname || m.displayName || '').trim()
-          const avatar = String(m.avatarUrl || '').trim()
+          const alias = String(m.alias || '').trim()
+          const avatar = resolveStoredMemberAvatarUrl(m)
           identityDb.prepare(
-            'INSERT INTO group_nicknames (session_id, member_wxid, nickname, avatar_url, updated_at) VALUES (?,?,?,?,?) ' +
-            'ON CONFLICT(session_id, member_wxid) DO UPDATE SET nickname=excluded.nickname, avatar_url=excluded.avatar_url, updated_at=excluded.updated_at'
-          ).run(g.username, mid, nick || null, avatar || null, Date.now())
+            'INSERT INTO group_nicknames (session_id, member_wxid, nickname, alias, avatar_url, updated_at) VALUES (?,?,?,?,?,?) ' +
+            'ON CONFLICT(session_id, member_wxid) DO UPDATE SET nickname=excluded.nickname, alias=excluded.alias, avatar_url=excluded.avatar_url, updated_at=excluded.updated_at'
+          ).run(g.username, mid, nick || null, alias || null, avatar || null, Date.now())
         }
         identityDb.exec('COMMIT')
       } catch (e) {
@@ -2426,6 +2590,58 @@ async function syncBotGroupNicknames() {
 
 // 每 30 分钟同步一次群昵称（与全量同步同频）
 setInterval(syncBotGroupNicknames, IDENTITY_SYNC_INTERVAL_MS)
+
+// 后台刷新空头像：OneBot/HTTP 长期后台运行、不打开 VNC 时也能自动补全头像
+const EMPTY_AVATAR_REFRESH_INTERVAL_MS = 2 * 60 * 1000
+let emptyAvatarRefreshRunning = false
+
+async function refreshEmptyGroupAvatars() {
+  if (emptyAvatarRefreshRunning || !identityDb) return
+  emptyAvatarRefreshRunning = true
+  try {
+    const rows = identityDb.prepare(
+      "SELECT DISTINCT session_id FROM group_nicknames WHERE avatar_url IS NULL OR trim(avatar_url) = '' LIMIT 50"
+    ).all()
+    if (rows.length === 0) return
+    const token = readApiToken()
+    const headers = token ? { Authorization: 'Bearer ' + token } : {}
+    for (const row of rows) {
+      const sid = String(row && row.session_id || '').trim()
+      if (!sid || !sid.endsWith('@chatroom')) continue
+      try {
+        const r = await fetch(
+          'http://127.0.0.1:' + FLOW_PORT + '/api/v1/group-members?chatroomId=' + encodeURIComponent(sid) + '&forceRefresh=1',
+          { headers }
+        )
+        if (!r.ok) continue
+        const j = await r.json()
+        const members = Array.isArray(j.members) ? j.members : []
+        if (members.length === 0) continue
+        identityDb.exec('BEGIN')
+        try {
+          for (const m of members) {
+            const mid = String(m.wxid || m.username || '').trim()
+            if (!mid) continue
+            const nick = String(m.groupNickname || m.nickname || m.displayName || '').trim()
+            const alias = String(m.alias || '').trim()
+            const avatar = resolveStoredMemberAvatarUrl(m)
+            identityDb.prepare(
+              'INSERT INTO group_nicknames (session_id, member_wxid, nickname, alias, avatar_url, updated_at) VALUES (?,?,?,?,?,?) ' +
+              'ON CONFLICT(session_id, member_wxid) DO UPDATE SET nickname=excluded.nickname, alias=excluded.alias, avatar_url=excluded.avatar_url, updated_at=excluded.updated_at'
+            ).run(sid, mid, nick || null, alias || null, avatar || null, Date.now())
+          }
+          identityDb.exec('COMMIT')
+        } catch {
+          try { identityDb.exec('ROLLBACK') } catch {}
+        }
+      } catch {}
+    }
+  } catch {} finally {
+    emptyAvatarRefreshRunning = false
+  }
+}
+
+setInterval(function () { refreshEmptyGroupAvatars() }, EMPTY_AVATAR_REFRESH_INTERVAL_MS)
 
 function loadIdentityFromDb() {
   try {
@@ -2450,16 +2666,17 @@ function loadIdentityFromDb() {
 function upsertContactRow(c) {
   if (!c || !c.username) return
   const realWxid = String(c.username)
-  // 自定义 wxid 仅取 friend 类型的微信号 alias（老账号无 alias → NULL）
+  const alias = c.alias ? String(c.alias) : null
+  // 自定义 wxid 仅取 friend 类型的微信号 alias（老账号无 alias → NULL）；alias 列完整保留所有联系人的微信号
   const customWxid = (c.type === 'friend' && c.alias) ? String(c.alias) : null
   const numericId = numericIdOf(realWxid)
   identityDb.prepare(
-    'INSERT INTO contacts (real_wxid, custom_wxid, display_name, nickname, type, numeric_id, updated_at, dirty) ' +
-    'VALUES (?,?,?,?,?,?,?,0) ' +
+    'INSERT INTO contacts (real_wxid, custom_wxid, alias, display_name, nickname, type, numeric_id, updated_at, dirty) ' +
+    'VALUES (?,?,?,?,?,?,?,?,0) ' +
     'ON CONFLICT(real_wxid) DO UPDATE SET ' +
-    'custom_wxid=excluded.custom_wxid, display_name=excluded.display_name, nickname=excluded.nickname, ' +
+    'custom_wxid=excluded.custom_wxid, alias=excluded.alias, display_name=excluded.display_name, nickname=excluded.nickname, ' +
     'type=excluded.type, numeric_id=excluded.numeric_id, updated_at=excluded.updated_at, dirty=0'
-  ).run(realWxid, customWxid, c.displayName || null, c.nickname || null, c.type || null, numericId, Date.now())
+  ).run(realWxid, customWxid, alias, c.displayName || null, c.nickname || null, c.type || null, numericId, Date.now())
 }
 
 // 启动/30min 全量同步：从 WCDB contacts API 物化身份库
@@ -2565,7 +2782,10 @@ const identityInitTimer = setInterval(function () {
     return
   }
   fullSyncIdentityDb().then(function (ok) {
-    if (ok) clearInterval(identityInitTimer)
+    if (ok) {
+      clearInterval(identityInitTimer)
+      syncBotGroupNicknames()
+    }
   })
 }, 5000)
 
@@ -2928,7 +3148,7 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`[WebUI] Disclaimer accepted: ${isDisclaimerAccepted()}`)
   // 身份库：建库/加载快照 + 启动全量同步（5031 就绪前的失败由 5s 重试兜底）
   initIdentityDb()
-  fullSyncIdentityDb(true)
+  fullSyncIdentityDb(true).then(function (ok) { if (ok) syncBotGroupNicknames() })
   // 头像缓存：容器常驻即开始预热，与 Electron 共用同一目录
   setTimeout(function () { avatarSyncAll('startup') }, AVATAR_SYNC_FIRST_DELAY_MS)
   setInterval(function () { avatarSyncAll('periodic') }, AVATAR_SYNC_INTERVAL_MS)

@@ -5,6 +5,7 @@ import { httpService } from './httpService'
 import { resolveInboundVideo as mediaResolveInboundVideo, resolveInboundImage as mediaResolveInboundImage, resolveInboundVoice as mediaResolveInboundVoice, resolveForwardMediaForItems } from './mediaService'
 import { groupAnalyticsService } from './groupAnalyticsService'
 import { broadcastToAllBots, cacheGroup, cachePrivate, getCachedGroupName, numericIdOf, resolveGroupSearchName, resolvePrivateSearchName, scheduleGroupRefresh, schedulePrivateRefresh } from './botManager'
+import { identityResolver } from './identityResolver'
 import { getEnhancedMessageSender } from '../plugins/enhancedMessageSender'
 import { existsSync, promises as fs } from 'fs'
 import path from 'path'
@@ -974,6 +975,8 @@ class MessagePushService {
 
   private async resolveSenderAlias(senderWxid: string): Promise<string | undefined> {
     if (!senderWxid) return undefined
+    const persisted = identityResolver.resolveByRealWxidSync(senderWxid)
+    if (persisted?.customWxid) return persisted.customWxid
     try {
       const contact = await chatService.getContact(senderWxid)
       if (contact?.alias) return contact.alias

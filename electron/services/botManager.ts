@@ -4,6 +4,7 @@ import { wcdbService } from './wcdbService'
 import { chatService } from './chatService'
 import * as fs from 'fs'
 import { registerImageToken, registerImageTokenWithMeta, registerVideoTokenWithMeta, registerVoiceTokenWithMeta, isThumbnailFilePath, VIDEO_TOKEN_TTL_MS } from './httpService'
+import { identityResolver } from './identityResolver'
 
 const GROUP_TTL_MS = 5 * 60 * 1000
 const PRIVATE_TTL_MS = 10 * 60 * 1000
@@ -151,6 +152,10 @@ export function resolveGroupSearchName(numericId: number | string): string | und
   if (info?.groupName && info.groupName !== info.wxid) {
     return info.groupName
   }
+  const persisted = identityResolver.resolveByNumericSync(id)
+  if (persisted?.isGroup && persisted.searchName && persisted.searchName !== persisted.wxid) {
+    return persisted.searchName
+  }
   return undefined
 }
 
@@ -164,6 +169,10 @@ export function resolvePrivateSearchName(numericId: number | string): string | u
   const info = privateByNumeric.get(id)
   if (info) {
     return info.alias || info.remark || info.nickName || info.wxid
+  }
+  const persisted = identityResolver.resolveByNumericSync(id)
+  if (persisted && !persisted.isGroup) {
+    return persisted.searchName
   }
   return undefined
 }
@@ -209,6 +218,15 @@ export function resolveIdentityByNumeric(numericId: number | string): { wxid?: s
       wxid: priv.wxid,
       displayName: priv.remark || priv.nickName || priv.alias || priv.wxid,
       isGroup: false
+    }
+  }
+
+  const persisted = identityResolver.resolveByNumericSync(id)
+  if (persisted) {
+    return {
+      wxid: persisted.wxid,
+      displayName: persisted.displayName,
+      isGroup: persisted.isGroup
     }
   }
 
