@@ -4,6 +4,7 @@ import { wcdbService } from './wcdbService'
 import { chatService } from './chatService'
 import * as fs from 'fs'
 import { registerImageToken, registerImageTokenWithMeta, registerVideoTokenWithMeta, registerVoiceTokenWithMeta, isThumbnailFilePath, VIDEO_TOKEN_TTL_MS } from './httpService'
+import { identityResolver, isLegacyCustomUsername } from './identityResolver'
 
 const GROUP_TTL_MS = 5 * 60 * 1000
 const PRIVATE_TTL_MS = 10 * 60 * 1000
@@ -80,13 +81,14 @@ export async function preloadIdentity(myWxid: string): Promise<void> {
           groupByName.set(displayName, username)
         }
         groupCount++
-      } else if (username.startsWith('wxid_')) {
+      } else if (username.startsWith('wxid_') || isLegacyCustomUsername(username)) {
+        const legacyCustom = !alias && isLegacyCustomUsername(username) ? username : ''
         const info: PrivateInfo = {
           wxid: username,
           numericId: numericIdOf(username),
           remark,
           nickName,
-          alias,
+          alias: alias || legacyCustom,
           updatedAt: Date.now()
         }
         privateByWxid.set(username, info)
@@ -151,19 +153,30 @@ export function resolveGroupSearchName(numericId: number | string): string | und
   if (info?.groupName && info.groupName !== info.wxid) {
     return info.groupName
   }
+  const persisted = identityResolver.resolveByNumericSync(id)
+  if (persisted?.isGroup && persisted.searchName && persisted.searchName !== persisted.wxid) {
+    return persisted.searchName
+  }
   return undefined
 }
 
 export function resolvePrivateSearchName(numericId: number | string): string | undefined {
+  const legacySearchName = (info: PrivateInfo): string => (
+    info.alias || (isLegacyCustomUsername(info.wxid) ? info.wxid : '') || info.remark || info.nickName || info.wxid
+  )
   const infoByWxid = privateByWxid.get(String(numericId))
   if (infoByWxid) {
-    return infoByWxid.alias || infoByWxid.remark || infoByWxid.nickName || infoByWxid.wxid
+    return legacySearchName(infoByWxid)
   }
   const id = typeof numericId === 'string' ? parseInt(numericId, 10) : numericId
   if (!Number.isFinite(id)) return undefined
   const info = privateByNumeric.get(id)
   if (info) {
-    return info.alias || info.remark || info.nickName || info.wxid
+    return legacySearchName(info)
+  }
+  const persisted = identityResolver.resolveByNumericSync(id)
+  if (persisted && !persisted.isGroup) {
+    return persisted.searchName
   }
   return undefined
 }
@@ -209,6 +222,15 @@ export function resolveIdentityByNumeric(numericId: number | string): { wxid?: s
       wxid: priv.wxid,
       displayName: priv.remark || priv.nickName || priv.alias || priv.wxid,
       isGroup: false
+    }
+  }
+
+  const persisted = identityResolver.resolveByNumericSync(id)
+  if (persisted) {
+    return {
+      wxid: persisted.wxid,
+      displayName: persisted.displayName,
+      isGroup: persisted.isGroup
     }
   }
 

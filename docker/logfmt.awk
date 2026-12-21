@@ -1,11 +1,22 @@
 # 把容器的多来源混合输出归一化为 "[MM-DD HH:MM:SS] [LEVEL] 正文"。
 # 级别必须在落盘时一次定死：docker logs 直读 stdout，WebUI 读同一个 tee 文件，
 # 只有一份权威级别才能保证两端显示一致，否则各端只能各自靠关键词猜、互相矛盾。
-function lv_of(txt,    l) {
+function lv_of(txt,    l, raw) {
   l = tolower(txt)
+  raw = l
   # 统计字段取零值不代表失败（"added=2 failed=0" 是全成功的正常收尾）
   gsub(/[a-z_]+=0/, " ", l)
+  # 结构化字段的空值占位不是错误信号（"error=undefined" 等）
+  gsub(/error=(undefined|null|none|ok|success|false)( |$)/, " ", l)
+  # 入站图片重试诊断：单次 attempt miss 由外层重试接住，不是 ERROR
+  if (raw ~ /\[diag\]\[msgpush\] attempt=[0-9]+ /) {
+    if (raw ~ /result\.success=true/) return "INFO"
+    if (raw ~ /result\.success=false/) return "WARN"
+    if (raw ~ /failed:/) return "WARN"
+  }
   if (l ~ /fatal/) return "FATAL"
+  # CDN 直取降级是预期路径（如老图片回退缩略图），保留可观察性但不标 ERROR
+  if (l ~ /\[diag\]\[msgpush\] cdn fetch degraded/) return "WARN"
   if (l ~ /error/) return "ERROR"
   # warn 先于 fail：避免 "WARN: failed to reconnect" 被降级成 ERROR 之外的结果
   if (l ~ /warn/) return "WARN"

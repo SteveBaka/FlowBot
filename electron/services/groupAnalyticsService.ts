@@ -4,6 +4,8 @@ import ExcelJS from 'exceljs'
 import { ConfigService } from './config'
 import { wcdbService } from './wcdbService'
 import { chatService } from './chatService'
+import { identityResolver } from './identityResolver'
+import { resolveGroupMemberAvatarUrls } from './avatarHealthService'
 import type { Message } from './chatService'
 import type { ChatStatistics } from './analyticsService'
 
@@ -88,6 +90,22 @@ class GroupAnalyticsService {
 
   constructor() {
     this.configService = new ConfigService()
+  }
+
+  private async resolveMemberAvatars(
+    members: Array<{ username: string; avatarUrl?: string }>
+  ): Promise<Map<string, string>> {
+    const fallback = (): Map<string, string> => new Map(
+      members.map((member) => [String(member.username || '').trim(), String(member.avatarUrl || '').trim()])
+    )
+    try {
+      return await resolveGroupMemberAvatarUrls(members, async (usernames) => {
+        const result = await wcdbService.getHeadImageBuffers(usernames)
+        return result.success && result.map ? result.map : {}
+      })
+    } catch {
+      return fallback()
+    }
   }
 
   // 并发控制：限制同时执行的 Promise 数量
@@ -1151,12 +1169,14 @@ class GroupAnalyticsService {
     const messageCountLookupPromise = includeMessageCounts
       ? this.buildGroupMessageCountLookup(chatroomId)
       : Promise.resolve(new Map<string, number>())
+    const avatarPromise = this.resolveMemberAvatars(members)
 
-    const [displayNames, contactLookup, ownerUsername, messageCountLookup] = await Promise.all([
+    const [displayNames, contactLookup, ownerUsername, messageCountLookup, avatarMap] = await Promise.all([
       displayNamesPromise,
       contactLookupPromise,
       ownerPromise,
-      messageCountLookupPromise
+      messageCountLookupPromise,
+      avatarPromise
     ])
 
     const nicknameCandidates = this.buildIdCandidates([
@@ -1180,7 +1200,7 @@ class GroupAnalyticsService {
         const contact = this.resolveContactByCandidates(contactLookup, [wxid, member.originalName])
         const nickname = contact?.nickName || ''
         const remark = contact?.remark || ''
-        const alias = contact?.alias || ''
+        const alias = contact?.alias || identityResolver.resolveAliasByWxidSync(wxid) || ''
         const normalizedWxid = this.cleanAccountDirName(wxid)
         const lookupCandidates = this.buildIdCandidates([
           wxid,
@@ -1204,7 +1224,7 @@ class GroupAnalyticsService {
           alias,
           remark,
           groupNickname,
-          avatarUrl: member.avatarUrl,
+          avatarUrl: avatarMap.get(wxid) ?? '',
           isOwner: Boolean(ownerUsername && ownerUsername === wxid),
           isFriend: this.isFriendMember(wxid, contact),
           messageCount: this.resolveMessageCountByCandidates(messageCountLookup, lookupCandidates)
@@ -1312,6 +1332,7 @@ class GroupAnalyticsService {
       const usernames = members.map((m) => m.username).filter(Boolean)
 
       const displayNamesPromise = wcdbService.getDisplayNames(usernames)
+      const avatarPromise = this.resolveMemberAvatars(members)
 
       const contactMap = new Map<string, {
         remark?: string
@@ -1341,7 +1362,7 @@ class GroupAnalyticsService {
         }
       })
 
-      const displayNames = await displayNamesPromise
+      const [displayNames, avatarMap] = await Promise.all([displayNamesPromise, avatarPromise])
       const nicknameCandidates = this.buildIdCandidates([
         ...members.map((m) => m.username),
         ...members.map((m) => m.originalName),
@@ -1361,7 +1382,7 @@ class GroupAnalyticsService {
         const contact = contactMap.get(wxid)
         const nickname = contact?.nickName || ''
         const remark = contact?.remark || ''
-        const alias = contact?.alias || ''
+        const alias = contact?.alias || identityResolver.resolveAliasByWxidSync(wxid) || ''
         const normalizedWxid = this.cleanAccountDirName(wxid)
         const lookupCandidates = this.buildIdCandidates([
           wxid,
@@ -1384,7 +1405,7 @@ class GroupAnalyticsService {
           alias,
           remark,
           groupNickname,
-          avatarUrl: m.avatarUrl,
+          avatarUrl: avatarMap.get(wxid) ?? '',
           isOwner: Boolean(ownerUsername && ownerUsername === wxid)
         }
       })
@@ -1435,6 +1456,13 @@ class GroupAnalyticsService {
         if (avatars.success && avatars.map && avatars.map[rank.member.username]) {
           rank.member.avatarUrl = avatars.map[rank.member.username]
         }
+      }
+
+      const avatarMap = await this.resolveMemberAvatars(
+        rankings.map((rank) => ({ username: rank.member.username, avatarUrl: rank.member.avatarUrl }))
+      )
+      for (const rank of rankings) {
+        rank.member.avatarUrl = avatarMap.get(rank.member.username) ?? ''
       }
 
       return { success: true, data: rankings }
@@ -1927,7 +1955,7 @@ class GroupAnalyticsService {
         const fallbackName = displayNames.success && displayNames.map ? (displayNames.map[wxid] || '') : ''
         const nickName = contact?.nickName || fallbackName || ''
         const remark = contact?.remark || ''
-        const alias = contact?.alias || ''
+        const alias = contact?.alias || identityResolver.resolveAliasByWxidSync(wxid || '') || ''
         const lookupCandidates = this.buildIdCandidates([
           wxid,
           member.originalName,

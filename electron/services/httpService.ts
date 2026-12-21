@@ -7,15 +7,17 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
 import { URL } from 'url'
-import { timingSafeEqual, randomUUID, randomBytes } from 'crypto'
+import { timingSafeEqual, randomUUID, randomBytes, createHash } from 'crypto'
 import { logger } from './logger'
 import * as botManager from './botManager'
 import { chatService, Message } from './chatService'
 import { wcdbService } from './wcdbService'
+import { identityResolver } from './identityResolver'
 import { ConfigService } from './config'
 import { videoService } from './videoService'
 import { imageDecryptService } from './imageDecryptService'
 import { groupAnalyticsService } from './groupAnalyticsService'
+import { detectImageMime, isImageBuffer, isWeChatDefaultAvatarBuffer } from './avatarHealthService'
 import { snsService } from './snsService'
 import { getPluginManager } from '../plugins/pluginManager'
 import { SendOptions, MessageType } from '../plugins/plugin-interface'
@@ -263,7 +265,7 @@ export async function upgradeTokenOnAccess(token: string): Promise<string | null
 
   try {
     const { imageDecryptService } = require('./imageDecryptService')
-    const hdDatPath = imageDecryptService.findHdDatForUpgrade(entry.sessionId, entry.imageMd5)
+    const hdDatPath = imageDecryptService.findHdDatForUpgrade(entry.sessionId, entry.imageMd5, entry.imageDatName)
     if (!hdDatPath) return null
     const ready = await imageDecryptService.waitForFullDatReady(hdDatPath, 2000)
     if (!ready) return null
@@ -315,41 +317,8 @@ class HttpService {
     } catch {}
     return 5 * 1024 * 1024
   }
-  // 身份库直读（WebUI 维护的 identity.db，同容器文件系统，发送前一次读取省 WCDB）
-  private identityDbReadOnly: any = null
-  private identityDbPath = ''
-
   constructor() {
     this.configService = ConfigService.getInstance()
-  }
-
-  private getIdentityDbPath(): string {
-    if (this.identityDbPath) return this.identityDbPath
-    const configDir = process.env.WEFLOW_CONFIG_DIR || (process.env.WEFLOW_DOCKER ? '/opt/weflow/data' : '')
-    this.identityDbPath = configDir ? require('path').join(configDir, 'identity.db') : ''
-    return this.identityDbPath
-  }
-
-  /**
-   * 从身份库读取显示名/自定义 wxid 缓存（优先于 WCDB 查询，失败返回 null 走兜底）。
-   */
-  private queryIdentityName(wxid: string): { displayName?: string; customWxid?: string } | null {
-    try {
-      const dbPath = this.getIdentityDbPath()
-      if (!dbPath) return null
-      if (!this.identityDbReadOnly) {
-        const { DatabaseSync } = require('node:sqlite')
-        this.identityDbReadOnly = new DatabaseSync(dbPath, { readOnly: true })
-      }
-      const row = this.identityDbReadOnly.prepare('SELECT display_name, custom_wxid FROM contacts WHERE real_wxid = ?').get(String(wxid))
-      if (row) {
-        return {
-          displayName: row.display_name ? String(row.display_name) : undefined,
-          customWxid: row.custom_wxid ? String(row.custom_wxid) : undefined
-        }
-      }
-    } catch {}
-    return null
   }
 
   /**
@@ -830,6 +799,11 @@ class HttpService {
                 await this.handleContacts(url, res)
             } else if (pathname === '/api/v1/group-members') {
                 await this.handleGroupMembers(url, res)
+            } else if (pathname.startsWith('/api/v1/avatar/')) {
+                if (req.method !== 'GET' && req.method !== 'HEAD') return this.sendMethodNotAllowed(res, 'GET')
+                let avatarUsername = ''
+                try { avatarUsername = decodeURIComponent(pathname.slice('/api/v1/avatar/'.length)) } catch { avatarUsername = '' }
+                await this.handleLocalAvatarRequest(avatarUsername, req, res)
             } else if (pathname === '/api/v1/sns/timeline') {
                 if (req.method !== 'GET') return this.sendMethodNotAllowed(res, 'GET')
                 await this.handleSnsTimeline(url, res)
@@ -1049,6 +1023,51 @@ class HttpService {
       if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v
     } catch {}
     return 100 * 1024 * 1024
+  }
+
+  private async handleLocalAvatarRequest(username: string, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const normalized = String(username || '').trim()
+    if (!normalized) {
+      this.sendError(res, 400, 'Missing username')
+      return
+    }
+    try {
+      const result = await wcdbService.getHeadImageBuffers([normalized])
+      if (!result.success || !result.map) {
+        this.sendError(res, 404, 'Avatar not found')
+        return
+      }
+      const hex = String(result.map[normalized] || '').trim()
+      if (!hex) {
+        this.sendError(res, 404, 'Avatar not found')
+        return
+      }
+      const buffer = Buffer.from(hex, 'hex')
+      if (!buffer.length || !isImageBuffer(buffer) || isWeChatDefaultAvatarBuffer(buffer)) {
+        this.sendError(res, 404, 'Avatar not found')
+        return
+      }
+      const etag = '"' + createHash('md5').update(buffer).digest('hex') + '"'
+      const ifNoneMatch = String(req.headers['if-none-match'] || '').trim()
+      if (ifNoneMatch && ifNoneMatch === etag) {
+        res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache' })
+        res.end()
+        return
+      }
+      res.writeHead(200, {
+        'Content-Type': detectImageMime(buffer),
+        'Content-Length': buffer.length,
+        'Cache-Control': 'no-cache',
+        'ETag': etag
+      })
+      if (req.method === 'HEAD') {
+        res.end()
+        return
+      }
+      res.end(buffer)
+    } catch (e) {
+      this.sendError(res, 500, String(e))
+    }
   }
 
   private handleMediaRequest(pathname: string, res: http.ServerResponse): void {
@@ -1601,18 +1620,25 @@ class HttpService {
         count: result.data.length,
         fromCache: result.fromCache,
         updatedAt: result.updatedAt,
-        members: result.data.map((member) => ({
-          wxid: member.username,
-          displayName: member.displayName,
-          nickname: member.nickname || '',
-          remark: member.remark || '',
-          alias: member.alias || '',
-          groupNickname: member.groupNickname || '',
-          avatarUrl: member.avatarUrl,
-          isOwner: Boolean(member.isOwner),
-          isFriend: Boolean(member.isFriend),
-          messageCount: Number.isFinite(member.messageCount) ? member.messageCount : 0
-        }))
+        members: result.data.map((member) => {
+          const rawAvatarUrl = String(member.avatarUrl || '').trim()
+          const hasLocalAvatar = rawAvatarUrl.toLowerCase().startsWith('data:')
+          const localAvatarVersion = hasLocalAvatar ? createHash('md5').update(rawAvatarUrl).digest('hex').slice(0, 12) : ''
+          return {
+            wxid: member.username,
+            displayName: member.displayName,
+            nickname: member.nickname || '',
+            remark: member.remark || '',
+            alias: member.alias || '',
+            groupNickname: member.groupNickname || '',
+            // 本地 head_image 的 data URL 仅留给 Electron UI；HTTP 通道由代理层改写为签名头像地址
+            avatarUrl: hasLocalAvatar ? '' : rawAvatarUrl,
+            ...(hasLocalAvatar ? { hasLocalAvatar: true, localAvatarVersion } : {}),
+            isOwner: Boolean(member.isOwner),
+            isFriend: Boolean(member.isFriend),
+            messageCount: Number.isFinite(member.messageCount) ? member.messageCount : 0
+          }
+        })
       })
     } catch (error) {
       this.sendError(res, 500, String(error))
@@ -3112,10 +3138,15 @@ class HttpService {
         videoPath = prepared.videoPath
       }
 
-      const displayName = await this.resolveSessionDisplayName(sessionId)
-      if (!displayName) {
+      const sessionTarget = await identityResolver.resolveSession(sessionId)
+      const canonicalSessionId = sessionTarget.sessionId
+      const displayName = sessionTarget.searchName
+      if (!canonicalSessionId || !displayName) {
         this.sendError(res, 400, 'Unable to resolve session_id to a contact')
         return
+      }
+      if (canonicalSessionId !== sessionId || sessionTarget.matchedBy !== 'real_wxid') {
+        console.log(`[IdentityResolver] session "${sessionId}" -> "${canonicalSessionId}" search="${displayName}" matchedBy=${sessionTarget.matchedBy} source=${sessionTarget.source}`)
       }
 
       // 群内 @：把 at_users（wxid）解析为显示名，供 LinuxSender 渲染 @ 选择器
@@ -3132,7 +3163,7 @@ class HttpService {
       }
 
       const sender = getEnhancedMessageSender()
-      const result = await sender.sendMessage(content, displayName, targetImagePath || undefined, atMentions, videoPath, sessionId)
+      const result = await sender.sendMessage(content, displayName, targetImagePath || undefined, atMentions, videoPath, canonicalSessionId)
 
       if (targetImagePath) {
         this.scheduleTempImageCleanup(targetImagePath)
@@ -3158,56 +3189,6 @@ class HttpService {
       console.error('[HttpService] Linux send error:', error)
       this.sendError(res, 500, String(error))
     }
-  }
-
-  /**
-   * session_id → 显示名：wxid 形态查 WCDB Contact 表（remark → nickName → alias），否则原样返回。
-   */
-  private looksLikeWxid(id: string): boolean {
-    return /@chatroom$/i.test(id) || /@openim/i.test(id) || /^gh_/i.test(id) || /^wxid_/i.test(id) || /^weixin/i.test(id)
-  }
-
-  private async resolveSessionDisplayName(sessionId: string): Promise<string> {
-    const id = String(sessionId || '').trim()
-    if (!id) return ''
-    if (!this.looksLikeWxid(id)) return id
-
-    const isGroup = /@chatroom$/i.test(id)
-
-    // 身份库优先（WebUI 维护的 display_name / custom_wxid 缓存，省 WCDB round-trip）
-    try {
-      const identity = this.queryIdentityName(id)
-      if (identity) {
-        if (isGroup) {
-          if (identity.displayName && identity.displayName !== id) return identity.displayName
-        } else if (identity.customWxid) {
-          // 私聊：优先自定义 wxid（微信号 alias），唯一不重名
-          return identity.customWxid
-        } else if (identity.displayName && identity.displayName !== id) {
-          return identity.displayName
-        }
-      }
-    } catch {}
-
-    try {
-      const contact = await chatService.getContact(id)
-      if (contact) {
-        if (isGroup) {
-          const name = contact.remark || contact.nickName || contact.alias
-          if (name && name !== id) return name
-        } else if (contact.alias) {
-          // 私聊：优先用自定义 wxid（微信号 alias）搜索，唯一不重名
-          return contact.alias
-        }
-      }
-    } catch {}
-
-    try {
-      const names = await this.getDisplayNames([id])
-      const name = names[id]
-      if (name && name !== id) return name
-    } catch {}
-    return id
   }
 
   /**

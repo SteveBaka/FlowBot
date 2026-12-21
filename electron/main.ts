@@ -36,6 +36,7 @@ import { registerEmojiAssetProtocol, registerEmojiAssetScheme } from './services
 
 import { destroyNotificationWindow, registerNotificationHandlers, showNotification, setNotificationNavigateHandler } from './windows/notificationWindow'
 import { httpService } from './services/httpService'
+import { identityResolver } from './services/identityResolver'
 import { messagePushService } from './services/messagePushService'
 import { insightService } from './services/insightService'
 import { insightRecordService } from './services/insightRecordService'
@@ -2449,17 +2450,19 @@ function registerIpcHandlers() {
       sender.setMode(mode)
     } catch {}
 
-    let searchName = sessionId
-    if (sessionId.endsWith('@chatroom')) {
+    const sessionTarget = await identityResolver.resolveSession(sessionId)
+    const canonicalSessionId = sessionTarget.sessionId || sessionId
+    let searchName = sessionTarget.searchName || canonicalSessionId
+    if (sessionTarget.source === 'literal' && canonicalSessionId.endsWith('@chatroom')) {
       try {
-        const contact = await chatService.getContact(sessionId)
+        const contact = await chatService.getContact(canonicalSessionId)
         if (contact) {
-          searchName = contact.remark || contact.nickName || sessionId
+          searchName = contact.remark || contact.nickName || canonicalSessionId
         }
       } catch {}
     }
 
-    const result = await sender.sendMessage(content, searchName, imagePath, undefined, undefined, sessionId)
+    const result = await sender.sendMessage(content, searchName, imagePath, undefined, undefined, canonicalSessionId)
     return result
   })
 

@@ -45,12 +45,17 @@ jobs:
           path: |
             ~/.cache/electron
             ~/.cache/electron-builder
+            ~/.cache/ffmpeg-static-nodejs
           key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
           restore-keys: |
             electron-${{ runner.os }}-
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Verify ffmpeg-static binary
+        shell: bash
+        run: node scripts/verify-ffmpeg-static.cjs
 
       - name: Ensure linux key helper is executable
         shell: bash
