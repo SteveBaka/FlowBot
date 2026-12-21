@@ -2256,6 +2256,25 @@ function numericIdOf(wxid) {
   return Math.abs(hash)
 }
 
+const SYSTEM_ACCOUNT_IDS = new Set([
+  'filehelper', 'weixin', 'qqmail', 'fmessage', 'medianote',
+  'floatbottle', 'newsapp', 'brandsessionholder',
+  'brandservicesessionholder', 'notifymessage',
+  'opencustomerservicemsg', 'notification_messages',
+  'userexperience_alarm', 'helper_folders', 'placeholder_foldergroup',
+  '@helper_folders', '@placeholder_foldergroup', 'mphelper', 'qmessage'
+])
+
+function isLegacyCustomUsername(value) {
+  const id = String(value || '').trim()
+  if (!id) return false
+  if (id.endsWith('@chatroom')) return false
+  if (/^(wxid_|gh_|weixin)/i.test(id)) return false
+  if (/^service_/i.test(id)) return false
+  if (SYSTEM_ACCOUNT_IDS.has(id.toLowerCase())) return false
+  return /^[A-Za-z][A-Za-z0-9_-]{4,29}$/.test(id)
+}
+
 function getCustomWxid(realWxid) {
   return customWxidLibrary.get(String(realWxid)) || null
 }
@@ -2675,8 +2694,8 @@ function upsertContactRow(c) {
   if (!c || !c.username) return
   const realWxid = String(c.username)
   const alias = c.alias ? String(c.alias) : null
-  // 自定义 wxid 仅取 friend 类型的微信号 alias（老账号无 alias → NULL）；alias 列完整保留所有联系人的微信号
-  const customWxid = (c.type === 'friend' && c.alias) ? String(c.alias) : null
+  const legacyCustom = (!c.alias && c.type === 'friend' && isLegacyCustomUsername(realWxid)) ? realWxid : null
+  const customWxid = (c.type === 'friend' && c.alias) ? String(c.alias) : legacyCustom
   const numericId = numericIdOf(realWxid)
   identityDb.prepare(
     'INSERT INTO contacts (real_wxid, custom_wxid, alias, display_name, nickname, type, numeric_id, updated_at, dirty) ' +

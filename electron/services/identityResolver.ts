@@ -43,6 +43,26 @@ interface IdentityLookupResult {
 const SESSION_COLUMNS = 'real_wxid, custom_wxid, display_name, nickname, type, numeric_id, avatar_url'
 const WCDB_CONTACTS_TTL_MS = 60 * 1000
 
+// 不是“老号自定义 wxid”的系统/特殊账号（filehelper、weixin 等）
+const SYSTEM_ACCOUNT_IDS = new Set([
+  'filehelper', 'weixin', 'qqmail', 'fmessage', 'medianote',
+  'floatbottle', 'newsapp', 'brandsessionholder',
+  'brandservicesessionholder', 'notifymessage',
+  'opencustomerservicemsg', 'notification_messages',
+  'userexperience_alarm', 'helper_folders', 'placeholder_foldergroup',
+  '@helper_folders', '@placeholder_foldergroup', 'mphelper', 'qmessage'
+])
+
+export function isLegacyCustomUsername(value: any): boolean {
+  const id = trimText(value)
+  if (!id) return false
+  if (id.endsWith('@chatroom')) return false
+  if (/^(wxid_|gh_|weixin)/i.test(id)) return false
+  if (/^service_/i.test(id)) return false
+  if (SYSTEM_ACCOUNT_IDS.has(id.toLowerCase())) return false
+  return /^[A-Za-z][A-Za-z0-9_-]{4,29}$/.test(id)
+}
+
 function trimText(value: any): string {
   return typeof value === 'string' ? value.trim() : ''
 }
@@ -55,7 +75,8 @@ function normalizeIdentityRow(row: any): IdentityRecord | null {
   if (!row) return null
   const realWxid = trimText(row.real_wxid ?? row.realWxid)
   if (!realWxid) return null
-  const customWxid = trimText(row.custom_wxid ?? row.customWxid ?? row.alias)
+  const explicitCustom = trimText(row.custom_wxid ?? row.customWxid ?? row.alias)
+  const customWxid = explicitCustom || (isLegacyCustomUsername(realWxid) ? realWxid : '')
   const displayName = trimText(row.display_name ?? row.displayName)
   const nickname = trimText(row.nickname ?? row.nick_name ?? row.nickName)
   const type = trimText(row.type)
@@ -78,12 +99,13 @@ function compactRowToRecord(row: any): IdentityRecord | null {
   const realWxid = trimText(row.username || row.user_name || row.userName)
   if (!realWxid) return null
   const alias = trimText(row.alias || row.Alias)
+  const legacyCustom = !alias && isLegacyCustomUsername(realWxid) ? realWxid : ''
   const remark = trimText(row.remark || row.Remark)
   const nickname = trimText(row.nick_name || row.nickName || row.nickname || row.NickName)
   const displayName = remark || nickname || alias || realWxid
   return {
     realWxid,
-    customWxid: alias || undefined,
+    customWxid: alias || legacyCustom || undefined,
     displayName,
     nickname: nickname || undefined,
     type: /@chatroom$/i.test(realWxid) ? 'group' : undefined
@@ -231,9 +253,10 @@ class IdentityResolver {
     const isGroup = isGroupRecord(record)
     const displayName = record.displayName || record.nickname || record.realWxid
     const displayFallback = displayName && displayName !== record.realWxid ? displayName : ''
+    const legacyCustom = isLegacyCustomUsername(record.realWxid) ? record.realWxid : ''
     const searchName = isGroup
       ? (displayFallback || record.realWxid)
-      : (record.customWxid || displayFallback || record.nickname || record.realWxid)
+      : (record.customWxid || legacyCustom || displayFallback || record.nickname || record.realWxid)
     return {
       input,
       sessionId: record.realWxid,
