@@ -58,7 +58,7 @@
     "sass": "^1.108.2",
     "sass-embedded": "^1.108.2",
     "sharp": "^0.35.6",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vite": "^8.4.4",
     "vite-plugin-electron": "^1.2.0",
     "vite-plugin-electron-renderer": "^1.0.0",
