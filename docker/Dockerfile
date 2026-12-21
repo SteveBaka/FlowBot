@@ -96,6 +96,11 @@ WORKDIR /opt/weflow
 COPY release/linux-unpacked/ ./
 RUN chmod +x ./weflow *.so *.node 2>/dev/null; chmod +x swiftshader/*.so 2>/dev/null; true
 
+# ffmpeg-static 由 npm ci 的 install script 下载并随 asarUnpack 进入产物；
+# 这里再兜底校验一次，避免上游 CI 某个环节缺失二进制时静默产出坏镜像。
+RUN test -x /opt/weflow/resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg \
+    && /opt/weflow/resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg -version >/dev/null
+
 # Align libwcdb_api.so software deadline with the local-attestation cap: the instant is
 # read from resources/attest/linux/x64/attest_core (single source), never hardcoded here.
 # After that instant wcdb_init returns -1000 and every DB-backed feature stops — intended:

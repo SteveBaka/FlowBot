@@ -109,6 +109,7 @@ class IdentityResolver {
     try {
       const { DatabaseSync } = require('node:sqlite')
       this.identityDb = new DatabaseSync(dbPath, { readOnly: true })
+      this.identityDb.exec('PRAGMA busy_timeout = 5000')
       return this.identityDb
     } catch {
       this.identityDb = null

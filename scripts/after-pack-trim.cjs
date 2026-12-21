@@ -109,12 +109,14 @@ function fixFfmpegStaticExecBit(appDir) {
     appDir, 'resources', 'app.asar.unpacked', 'node_modules', 'ffmpeg-static', 'ffmpeg'
   )
   try {
-    if (fs.existsSync(target)) {
-      fs.chmodSync(target, 0o755)
-      console.log('[after-pack-trim] ffmpeg-static exec bit set to 755')
+    if (!fs.existsSync(target)) {
+      throw new Error(`ffmpeg-static binary missing in packaged app: ${target}`)
     }
+    fs.chmodSync(target, 0o755)
+    console.log('[after-pack-trim] ffmpeg-static exec bit set to 755')
   } catch (e) {
-    console.error('[after-pack-trim] chmod ffmpeg-static failed:', e && e.message)
+    console.error('[after-pack-trim] ffmpeg-static check failed:', e && e.message)
+    throw e
   }
 }
 

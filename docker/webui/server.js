@@ -2312,6 +2312,14 @@ function initIdentityDb() {
   try {
     fs.mkdirSync(CONFIG_DIR, { recursive: true })
     identityDb = new DatabaseSync(IDENTITY_DB_PATH)
+    // WAL + busy_timeout：Electron 侧 identityResolver 并发只读同一文件，
+    // 默认 delete journal 下写事务会立刻报 database is locked。
+    identityDb.exec('PRAGMA busy_timeout = 5000')
+    try {
+      identityDb.exec('PRAGMA journal_mode = WAL')
+    } catch (e) {
+      console.warn('[IdentityDB] journal_mode WAL failed: ' + (e && e.message || e))
+    }
     identityDb.exec(
       'CREATE TABLE IF NOT EXISTS contacts (' +
       'real_wxid TEXT PRIMARY KEY, custom_wxid TEXT, alias TEXT, display_name TEXT, nickname TEXT, ' +
