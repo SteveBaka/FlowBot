@@ -396,7 +396,9 @@ export class ImageDecryptService {
       }
 
       if (!datPath) {
-        this.logError('未找到DAT文件', undefined, { md5: payload.imageMd5, datName: payload.imageDatName })
+        // 微信常把 _t.dat 晚于消息推送落盘，单次 miss 属于重试前的正常时序；
+        // 只写单行信息日志，不再用 logError 触发 console.error 多行展开。
+        this.logInfo('未找到DAT文件', { md5: payload.imageMd5, datName: payload.imageDatName })
         this.emitDecryptProgress(payload, cacheKey, 'failed', 100, 'error', '未找到DAT文件')
         if (usedHdAttempt) {
           return { success: false, error: '未找到图片文件，请在微信中点开该图片后重试', failureKind: 'not_found' }
@@ -1334,16 +1336,34 @@ export class ImageDecryptService {
     return finalStat.size >= lastSize
   }
 
-  getAttachDirForSession(sessionId: string): string | null {
+  /** 会话 attach/Img 目录定位：账号目录下的 msg/attach/{sessionMd5}/{yyyy-MM}/Img。
+   * createTime 存在时按消息所属月份（可跨月），否则就近选最新已存在的月份目录。 */
+  getAttachDirForSession(sessionId: string, createTime?: number): string | null {
     try {
-      const dbPath = this.configService.get('dbPath')
-      if (!dbPath) return null
-      const baseDir = dirname(dbPath)
-      const md5 = createHash('md5').update(sessionId).digest('hex')
-      const now = new Date()
-      const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-      const dir = join(baseDir, 'msg', 'attach', md5, ym, 'Img')
-      return existsSync(dir) ? dir : null
+      const accountDir = this.resolveCurrentAccountDir()
+      if (!accountDir) return null
+      const sessionDir = this.resolveSessionDirForStorage(sessionId)
+      if (!sessionDir) return null
+      const attachRoot = join(accountDir, 'msg', 'attach', sessionDir)
+      if (!existsSync(attachRoot)) return null
+      const monthKey = this.resolveYearMonthFromCreateTime(createTime)
+      if (monthKey) {
+        const target = join(attachRoot, monthKey, 'Img')
+        if (existsSync(target)) return target
+      }
+      const months: Array<{ name: string; mtime: number }> = []
+      for (const entry of readdirSync(attachRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue
+        if (!/^\d{4}-\d{2}$/.test(entry.name)) continue
+        const imgDir = join(attachRoot, entry.name, 'Img')
+        if (!existsSync(imgDir)) continue
+        let mtime = 0
+        try { mtime = statSync(imgDir).mtimeMs } catch { /* 忽略 stat 异常 */ }
+        months.push({ name: entry.name, mtime })
+      }
+      if (months.length === 0) return null
+      months.sort((a, b) => (a.name === b.name ? b.mtime - a.mtime : b.name.localeCompare(a.name)))
+      return join(attachRoot, months[0].name, 'Img')
     } catch {
       return null
     }
@@ -1382,10 +1402,10 @@ export class ImageDecryptService {
     }
   }
 
-  findHdDatForUpgrade(sessionId: string, imageMd5: string): string | null {
-    const attachDir = this.getAttachDirForSession(sessionId)
+  findHdDatForUpgrade(sessionId: string, imageMd5: string, imageDatName?: string, createTime?: number): string | null {
+    const attachDir = this.getAttachDirForSession(sessionId, createTime)
     if (!attachDir) {
-      this.logInfo('[DIAG] findHdDatForUpgrade: attachDir not found', { sessionId })
+      this.logInfo('[DIAG] findHdDatForUpgrade: attachDir not found', { sessionId, createTime })
       return null
     }
     try {
@@ -1393,24 +1413,24 @@ export class ImageDecryptService {
       const allDatFiles = files.filter(f => f.endsWith('.dat'))
       const fullDatFiles = allDatFiles.filter(f => !f.includes('_t.dat') && !f.includes('_thumb.dat'))
       this.logInfo('[DIAG] findHdDatForUpgrade: dir scan', {
-        attachDir, imageMd5,
+        attachDir, imageMd5, imageDatName,
         totalFiles: files.length,
         allDatFiles: allDatFiles.length,
         fullDatFiles: fullDatFiles.length,
         datFileList: allDatFiles.slice(0, 10).map(f => `${f}(${statSync(join(attachDir, f)).size}B)`)
       })
-      for (const f of files) {
-        if (!f.endsWith('.dat') || f.includes('_t.dat') || f.includes('_thumb.dat')) continue
-        const base = f.replace(/\.dat$/, '').replace(/_hd$/i, '').replace(/_h$/i, '')
-        if (base === imageMd5 || f.startsWith(imageMd5)) {
-          return join(attachDir, f)
+      const matchKeys = Array.from(new Set([
+        String(imageMd5 || '').trim().toLowerCase(),
+        String(imageDatName || '').trim().toLowerCase()
+      ].filter(Boolean)))
+      if (matchKeys.length > 0) {
+        for (const f of files) {
+          if (!f.endsWith('.dat') || f.includes('_t.dat') || f.includes('_thumb.dat')) continue
+          const base = this.normalizeDatBase(f.slice(0, -4))
+          if (matchKeys.some(key => base === key || f.toLowerCase().startsWith(key))) {
+            return join(attachDir, f)
+          }
         }
-      }
-      for (const f of files) {
-        if (!f.endsWith('.dat') || f.includes('_t.dat') || f.includes('_thumb.dat')) continue
-        const full = join(attachDir, f)
-        const st = statSync(full)
-        if (st.size > 10000) return full
       }
     } catch (e) {
       this.logError('[DIAG] findHdDatForUpgrade error', e, { sessionId, imageMd5 })

@@ -265,7 +265,7 @@ export async function upgradeTokenOnAccess(token: string): Promise<string | null
 
   try {
     const { imageDecryptService } = require('./imageDecryptService')
-    const hdDatPath = imageDecryptService.findHdDatForUpgrade(entry.sessionId, entry.imageMd5)
+    const hdDatPath = imageDecryptService.findHdDatForUpgrade(entry.sessionId, entry.imageMd5, entry.imageDatName)
     if (!hdDatPath) return null
     const ready = await imageDecryptService.waitForFullDatReady(hdDatPath, 2000)
     if (!ready) return null

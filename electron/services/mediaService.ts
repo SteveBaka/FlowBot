@@ -349,8 +349,8 @@ export async function resolveInboundImage(message: InboundMediaMessage, sessionI
           // break（而非 return）：让控制流落到循环后的 CDN 直取兜底块，再由末尾统一返回缩略图
           break
         }
-        if (preferHd && imageMd5) {
-          const hdDat = imageDecryptService.findHdDatForUpgrade(sessionId, imageMd5)
+        if (preferHd && (imageMd5 || imageDatName)) {
+          const hdDat = imageDecryptService.findHdDatForUpgrade(sessionId, imageMd5, imageDatName, Number(message.createTime || 0))
           console.log(`[DIAG][MsgPush] attempt=${attempt} hdDat search: found=${!!hdDat} path=${hdDat}`)
           if (hdDat) {
             const ready = await imageDecryptService.waitForFullDatReady(hdDat, 1500)

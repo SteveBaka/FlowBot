@@ -867,8 +867,15 @@ const WEFLOW_LOG_RE = /^\[(\d{4}-\d{2}-\d{2}T[\d:.]+Z)\]\s+\[(\w+)\]\s+\[(\w+)\]
 
 // 与 logfmt.awk 的 lv_of 保持同一套判定，避免新旧日志级别口径打架
 function guessLevel(text) {
-  var l = text.toLowerCase().replace(/[a-z_]+=0/g, ' ')
+  var raw = String(text || '').toLowerCase()
+  var l = raw.replace(/[a-z_]+=0/g, ' ').replace(/error=(undefined|null|none|ok|success|false)( |$)/g, ' ')
+  if (/\[diag\]\[msgpush\] attempt=\d+ /.test(raw)) {
+    if (raw.indexOf('result.success=true') !== -1) return 'info'
+    if (raw.indexOf('result.success=false') !== -1) return 'warn'
+    if (raw.indexOf('failed:') !== -1) return 'warn'
+  }
   if (l.indexOf('fatal') !== -1) return 'fatal'
+  if (l.indexOf('[diag][msgpush] cdn fetch degraded') !== -1) return 'warn'
   if (l.indexOf('error') !== -1) return 'error'
   if (l.indexOf('warn') !== -1) return 'warn'
   if (l.indexOf('fail') !== -1) return 'error'
