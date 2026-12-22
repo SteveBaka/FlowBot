@@ -94,7 +94,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 python3
 # Copy pre-built Electron app (WeFlow HTTP API on port 5031)
 WORKDIR /opt/weflow
 COPY release/linux-unpacked/ ./
+# actions/upload-artifact 会把所有文件权限归一化为 644，CI 下载回来的产物可执行位
+# 全部丢失，因此这里必须显式补全所有运行时需要的可执行位（不能依赖 afterPack 的 chmod）。
 RUN chmod +x ./weflow *.so *.node 2>/dev/null; chmod +x swiftshader/*.so 2>/dev/null; true
+RUN chmod +x ./chrome-sandbox ./chrome_crashpad_handler \
+      ./resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg \
+      ./resources/resources/key/linux/x64/xkey_helper_linux \
+      ./resources/resources/key/linux/x64/cdn_fetch 2>/dev/null; true
 
 # ffmpeg-static 由 npm ci 的 install script 下载并随 asarUnpack 进入产物；
 # 这里再兜底校验一次，避免上游 CI 某个环节缺失二进制时静默产出坏镜像。

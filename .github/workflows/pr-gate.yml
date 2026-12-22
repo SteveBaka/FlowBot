@@ -183,6 +183,7 @@ jobs:
 
       - name: Download smoke report
         if: needs.docker-smoke.result == 'success' || needs.docker-smoke.result == 'failure'
+        continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: smoke-report
@@ -190,6 +191,7 @@ jobs:
 
       - name: Download security report
         if: needs.security.result == 'success' || needs.security.result == 'failure'
+        continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: security-report
