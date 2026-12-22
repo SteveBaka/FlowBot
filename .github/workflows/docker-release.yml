@@ -263,7 +263,7 @@ jobs:
 
       - name: Draft Release
         id: release_drafter
-        uses: release-drafter/release-drafter@v7
+        uses: release-drafter/release-drafter@v8
         with:
           # v7 重写版：token 必须走 with 输入（v6 的 env.GITHUB_TOKEN 传递方式已废弃）
           token: ${{ secrets.GITHUB_TOKEN }}
