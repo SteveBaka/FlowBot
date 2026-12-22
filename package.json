@@ -202,9 +202,22 @@
   },
   "overrides": {
     "picomatch": "^4.0.4",
-    "tar": "^7.5.13",
+    "tar": "^8.1.12",
     "immutable": "^5.1.5",
     "js-yaml": "^4.3.0",
-    "uuid": "^14.0.1"
+    "uuid": "^14.0.1",
+    "semver": "^7.8.6",
+    "app-builder-lib": {
+      "minimatch": "^11.0.21"
+    },
+    "@electron/universal": {
+      "minimatch": "^11.0.21"
+    },
+    "unzipper": "^0.12.5",
+    "plist": "^5.0.1",
+    "node-gyp": "^13.2.0",
+    "dir-compare": {
+      "minimatch": "^3.1.5"
+    }
   }
 }
