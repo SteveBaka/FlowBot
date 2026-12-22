@@ -3,37 +3,70 @@ tag-template: 'v$RESOLVED_VERSION'
 
 categories:
   - title: '🚀 新功能'
-    labels:
-      - 'feature'
-      - 'enhancement'
+    semver-increment: 'minor'
+    when:
+      labels:
+        - 'feature'
+        - 'enhancement'
   - title: '🐛 Bug 修复'
-    labels:
-      - 'fix'
-      - 'bugfix'
-      - 'bug'
+    when:
+      labels:
+        - 'fix'
+        - 'bugfix'
+        - 'bug'
   - title: '🖼️ 图片传输'
-    labels:
-      - 'image'
-      - 'picture'
+    when:
+      labels:
+        - 'image'
+        - 'picture'
   - title: '📡 OneBot 协议'
-    labels:
-      - 'onebot'
-      - 'protocol'
+    when:
+      labels:
+        - 'onebot'
+        - 'protocol'
   - title: '🧹 维护'
-    labels:
-      - 'chore'
-      - 'refactor'
-      - 'docs'
-      - 'style'
+    when:
+      labels:
+        - 'chore'
+        - 'refactor'
+        - 'docs'
+        - 'style'
   - title: '📦 依赖更新'
-    labels:
-      - 'dependencies'
-      - 'build'
+    when:
+      labels:
+        - 'dependencies'
+        - 'build'
   - title: '🔒 安全'
-    labels:
-      - 'security'
+    when:
+      labels:
+        - 'security'
+  - type: 'version-resolver'
+    semver-increment: 'major'
+    when:
+      labels:
+        - 'major'
+        - 'breaking'
+  - type: 'version-resolver'
+    semver-increment: 'minor'
+    when:
+      labels:
+        - 'minor'
+        - 'feature'
+        - 'enhancement'
+  - type: 'version-resolver'
+    semver-increment: 'patch'
+    when:
+      labels:
+        - 'patch'
+        - 'fix'
+        - 'bug'
+        - 'chore'
+        - 'docs'
+        - 'dependencies'
+  - type: 'version-resolver'
+    semver-increment: 'patch'
 
-change-template: '- $TITLE (#$NUMBER) by @$AUTHOR'
+change-template: '- $CHANGE_TITLE ($CHANGE_REFERENCE) by $CHANGE_AUTHORS'
 change-title-escapes: '\<*_&'
 
 template: |
@@ -75,26 +108,7 @@ template: |
   - **7400** - AstrBot WebSocket（插件 API）
   - **7600** - noVNC virtual desktop
 
-version-resolver:
-  major:
-    labels:
-      - 'major'
-      - 'breaking'
-  minor:
-    labels:
-      - 'minor'
-      - 'feature'
-      - 'enhancement'
-  patch:
-    labels:
-      - 'patch'
-      - 'fix'
-      - 'bug'
-      - 'chore'
-      - 'docs'
-      - 'dependencies'
-  default: patch
-
 replacers:
-  - search: '/(feat|fix|chore|docs|refactor|build|ci|style|perf|test)(\(.+\))?:/i'
+  - target: change-title
+    search: '/(feat|fix|chore|docs|refactor|build|ci|style|perf|test)(\(.+\))?:/i'
     replace: ''
